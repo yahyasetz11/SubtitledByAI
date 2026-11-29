@@ -1,0 +1,18 @@
+{
+  "sakurazaka_sokomagattara": {
+    "class": "sokosaku-ribbon",
+    "style_family": "Caption"
+  },
+  "sakurazaka_chokosaku": {
+    "class": "chokosaku-ribbon",
+    "style_family": "Caption-Chokosaku"
+  },
+  "sakurazaka_channel": {
+    "class": "sakuchannel-ribbon",
+    "style_family": "Caption"
+  },
+  "sakurazaka_sakura_meets": {
+    "class": "sakumeets-ribbon",
+    "style_family": "Caption"
+  }
+}

@@ -890,6 +890,13 @@ textarea:focus {
         <input type="file" id="file" accept=".mp3,.m4a,.wav,.mp4,.mkv,.json,.ass">
       </div>
 
+      <div class="field mode-full hidden" id="captions-box">
+        <label class="check-row">
+          <input type="checkbox" id="captions">
+          Reaction Captions — deteksi + terjemahkan caption di layar (hasil di result.ass)
+        </label>
+      </div>
+
       <div class="field hidden mode-full mode-trans mode-tl" id="resume-box">
         <label class="field-label" for="session-sel">Pilih sesi yang akan dilanjutkan</label>
         <select id="session-sel" style="width:100%"></select>
@@ -1752,6 +1759,9 @@ async function loadConfig() {
     showBanner("ffmpeg/ffprobe tidak ditemukan di PATH. Install: winget install Gyan.FFmpeg lalu restart terminal.");
     $("start-btn").disabled = true;
   }
+  if (cfg.captions_available && $("captions-box")) {
+    $("captions-box").classList.remove("hidden");
+  }
   const sel = $("translator");
   for (const [prov, available] of Object.entries(cfg.providers)) {
     if (!available) continue;
@@ -2305,6 +2315,7 @@ $("job-form").addEventListener("submit", async e => {
   fd.append("group", groupVal);
   fd.append("context_preset", $("context_preset").value);
   fd.append("context_override", $("context_override").value.trim());
+  fd.append("captions", $("captions") && $("captions").checked ? "true" : "false");
   if (source === "url") {
     fd.append("url", $("url").value.trim());
     fd.append("save_mp4", $("save_mp4").checked);

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import audio, pipeline, providers
+from app import audio, captions, pipeline, providers
 
 app = FastAPI(title="SubtitledByAI")
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -51,7 +51,8 @@ CONTEXT_DIR = Path("context")
 # Allowlist: never serve job.json (contains params) or arbitrary paths.
 DOWNLOADABLE = {"result.ass", "result.srt", "transcript_jp.json",
                 "translated_id.json", "flags.json", "usage.json",
-                "source.mp4", "result_jp.ass", "qc_report.json"}
+                "source.mp4", "result_jp.ass", "qc_report.json",
+                "captions_report.md", "captions_final.json"}
 # Files allowed to be streamed inline (for in-browser preview player)
 STREAMABLE = {"source.mp4", "audio.mp3", "result.ass", "result_jp.ass"}
 VALID_FORMATS = {"ass", "srt", "both"}
@@ -159,6 +160,7 @@ def get_config() -> dict:
         "translate_models": cfg.translate_models,
         "transcribe_model": cfg.transcribe_model,
         "ffmpeg": audio.ensure_ffmpeg(),
+        "captions_available": captions.captions_available(cfg.caption_model_path),
         "gemini_keys": list(providers.get_all_gemini_keys().keys()),
         "active_gemini_key": providers.get_active_gemini_label(),
         "models": models_cfg,
@@ -292,6 +294,7 @@ async def create_job(background_tasks: BackgroundTasks,
                      timing_provider: str = Form(""),
                      output_format: str = Form("both"),
                      save_mp4: bool = Form(False),
+                     captions: bool = Form(False),
                      group: str = Form("sakurazaka"),
                      context_preset: str = Form("sakurazaka_sokomagattara"),
                      context_override: str = Form(""),
@@ -448,6 +451,7 @@ async def create_job(background_tasks: BackgroundTasks,
         "timing_provider": resolved_timing_provider,
         "output_format": output_format,
         "save_mp4": save_mp4,
+        "captions": captions,
         "original_filename": upload_name,
         "group": group.strip() or "sakurazaka",
         "context_preset": context_preset.strip() or "sakurazaka_sokomagattara",

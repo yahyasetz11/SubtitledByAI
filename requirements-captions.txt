@@ -1,0 +1,13 @@
+# Optional extra: Reaction Captions (YOLO detect + local OCR).
+# Install on top of the base requirements:
+#   pip install -r requirements-captions.txt
+# Then set CAPTION_MODEL_PATH in .env to a trained YOLO .pt file.
+#
+# CPU-only machines: install torch + torchvision from the CPU index FIRST so
+# ultralytics does not pull a CUDA torchvision that mismatches:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   pip install -r requirements-captions.txt
+-r requirements.txt
+ultralytics>=8.3
+manga-ocr>=0.1.12
+opencv-python-headless>=4.10

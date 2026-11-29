@@ -119,6 +119,44 @@ Saat membuat job, konteks ditentukan secara otomatis dari pilihan grup + show. T
 
 ---
 
+## Reaction Captions (opsional)
+
+Fitur tambahan: mendeteksi **caption reaksi** (banner bentuk ribbon) yang menempel di layar, membaca teks Jepangnya dengan OCR lokal, menerjemahkannya, lalu menambahkannya ke `result.ass` dengan style `Caption-*` dari template — posisi & warna mengikuti style, timing mengikuti kemunculan caption di video.
+
+### Cara mengaktifkan
+
+1. Install extra (menambah ~1.5GB karena PyTorch):
+   ```powershell
+   pip install -r requirements-captions.txt
+   ```
+2. Latih/unduh model YOLO `sokosaku-ribbon` (dataset: proyek Caption Extract, training via Google Colab), lalu isi di `.env`:
+   ```
+   CAPTION_MODEL_PATH=C:\models\sokosaku-ribbon-v1.pt
+   ```
+3. Restart server — checkbox **Reaction Captions** muncul di form (hanya tampil bila extra + model siap).
+
+### Alur
+
+```
+caption_detect   YOLO (CPU, 2 fps) → gabung deteksi jadi segmen caption (class + warna fill)
+caption_ocr      crop terbaik per segmen → mask teks navy → MangaOCR lokal → captions_report.md
+caption_translate  teks JP → model translasi (dengan konteks dialog sekitar) → teks ID
+```
+
+| File tambahan per job | Isi |
+|---|---|
+| `captions_report.md` | Laporan caption: timestamp, style, teks Jepang (bisa dibaca manusia) |
+| `captions_final.json` | Segmen caption final + terjemahan |
+
+Catatan:
+
+- Show → class YOLO dipetakan di `config/caption_map.json` (Sokomagattara `sokosaku-ribbon`; Chokosaku/Channel/Sakura Meets mengikuti class yang akan dilatih berikutnya).
+- Saat captions aktif, unduhan YouTube otomatis menyimpan video (deteksi butuh frame). Upload harus berupa video, bukan audio.
+- `.srt` tidak berisi caption (SRT tidak mendukung style).
+- Semua parameter (fps, confidence, gap, device) ada di `.env` — lihat tabel di bawah.
+
+---
+
 ## Konfigurasi `.env`
 
 Salin `.env.example` menjadi `.env` lalu sesuaikan nilainya.
@@ -172,6 +210,19 @@ Provider tanpa API key tidak muncul di dropdown UI.
 |---|---|---|
 | `QC_WINDOW_SIZE` | `10` | Jumlah baris konteks sebelum/sesudah batch yang dikirim ke QC |
 | `QC_BATCH_SIZE` | `20` | Jumlah ujaran per LLM call QC |
+
+### Reaction Captions (opsional)
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `CAPTION_MODEL_PATH` | _(kosong)_ | Path ke model YOLO (.pt). Kosong = fitur nonaktif |
+| `CAPTION_FPS` | `2` | Sampling frame per detik untuk deteksi |
+| `CAPTION_CONF` | `0.4` | Confidence threshold deteksi |
+| `CAPTION_GAP` | `1.1` | Gap maksimum (detik) antar deteksi yang digabung jadi satu caption |
+| `CAPTION_MIN_DUR` | `0.4` | Durasi minimum (detik) satu caption |
+| `CAPTION_DEVICE` | `cpu` | Device inferensi YOLO/OCR (`cpu` disarankan) |
+| `CAPTION_BATCH_SIZE` | `50` | Caption per LLM call translasi |
+| `CAPTION_COLOR_MAX_DIST` | `150` | Jarak RGB maksimum ke palette warna template; lebih jauh → fallback ke style `Caption-White` / `Caption-Chokosaku-White` |
 
 ---
 

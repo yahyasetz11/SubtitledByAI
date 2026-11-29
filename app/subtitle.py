@@ -18,8 +18,11 @@ class SubEvent:
     start: float
     end: float
     text: str
-    type: str = "dialogue"  # "dialogue" | "narration"
+    type: str = "dialogue"  # "dialogue" | "narration" | "caption"
     turns: int = field(default=0, compare=False)
+    # Reaction-caption events carry an explicit Caption-* style and render on
+    # layer 1; dialogue/narration events resolve their style from `type`.
+    style: str | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if self.turns <= 0:
@@ -33,7 +36,7 @@ class SubEvent:
 def postprocess(events: list[SubEvent], *, min_duration: float,
                 max_duration: float, merge_gap: float,
                 cps_threshold: float) -> tuple[list[SubEvent], list[dict]]:
-    evs = sorted((SubEvent(e.start, e.end, e.text.strip(), e.type, e.turns)
+    evs = sorted((SubEvent(e.start, e.end, e.text.strip(), e.type, e.turns, e.style)
                   for e in events if e.text.strip()), key=lambda e: e.start)
     evs = _merge_short(evs, min_duration, merge_gap, max_duration)
     evs = _extend_short(evs, min_duration)
@@ -164,7 +167,8 @@ _FALLBACK_EVENTS_HEADER = [
 
 def render_ass(events: list[SubEvent], template_text: str) -> str:
     """Copy the template verbatim through the [Events] Format line, then
-    append Dialogue lines (§8). Narration -> Narrator style."""
+    append Dialogue lines (§8). Narration -> Narrator style. Caption events
+    carry their own Caption-* style and render on layer 1 (above dialogue)."""
     lines = template_text.rstrip().splitlines()
     header = None
     for i, line in enumerate(lines):
@@ -179,9 +183,12 @@ def render_ass(events: list[SubEvent], template_text: str) -> str:
 
     out = list(header)
     for ev in events:
-        style = "Narrator" if ev.type == "narration" else "Default"
+        if ev.style:
+            style, layer = ev.style, 1
+        else:
+            style, layer = ("Narrator" if ev.type == "narration" else "Default"), 0
         text = ev.text.replace("\r\n", "\n").replace("\n", "\\N")
-        out.append(f"Dialogue: 0,{format_ass_time(ev.start)},"
+        out.append(f"Dialogue: {layer},{format_ass_time(ev.start)},"
                    f"{format_ass_time(ev.end)},{style},,0,0,0,,{text}")
     return "\n".join(out) + "\n"
 

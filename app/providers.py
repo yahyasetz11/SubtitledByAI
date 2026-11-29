@@ -188,6 +188,14 @@ class Config:
     qc_window_size: int
     qc_batch_size: int
     qc_model: str
+    caption_model_path: str | None = None
+    caption_fps: float = 2.0
+    caption_conf: float = 0.4
+    caption_gap: float = 1.1
+    caption_min_dur: float = 0.4
+    caption_device: str = "cpu"
+    caption_batch_size: int = 50
+    caption_color_max_dist: float = 150.0
 
     @classmethod
     def load(cls) -> "Config":
@@ -250,6 +258,14 @@ class Config:
             qc_window_size=int(os.getenv("QC_WINDOW_SIZE", "10")),
             qc_batch_size=int(os.getenv("QC_BATCH_SIZE", "20")),
             qc_model=(os.getenv("QC_MODEL") or "").strip() or default_qc,
+            caption_model_path=(os.getenv("CAPTION_MODEL_PATH") or "").strip() or None,
+            caption_fps=float(os.getenv("CAPTION_FPS", "2")),
+            caption_conf=float(os.getenv("CAPTION_CONF", "0.4")),
+            caption_gap=float(os.getenv("CAPTION_GAP", "1.1")),
+            caption_min_dur=float(os.getenv("CAPTION_MIN_DUR", "0.4")),
+            caption_device=(os.getenv("CAPTION_DEVICE") or "cpu").strip(),
+            caption_batch_size=int(os.getenv("CAPTION_BATCH_SIZE", "50")),
+            caption_color_max_dist=float(os.getenv("CAPTION_COLOR_MAX_DIST", "150")),
         )
 
     def available_providers(self) -> dict[str, bool]:

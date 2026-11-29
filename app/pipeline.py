@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from app import audio, providers, qc, subtitle, timing, transcribe, translate
+from app import audio, captions, providers, qc, subtitle, timing, transcribe, translate
 from app.providers import UsageTracker
 from app.subtitle import SubEvent
 
@@ -120,6 +120,7 @@ def run_job(job_id: str) -> None:
     _save(job)
     stage = "init"
     mode = job.params.get("mode", "full")
+    caption_segments: list[dict] = []
     try:
         if mode == "transcription_only":
             stage = "download"
@@ -139,6 +140,9 @@ def run_job(job_id: str) -> None:
             stage = "format"
             files = _stage_format_transcript(job, utterances)
         elif mode == "translation_only":
+            if job.params.get("captions"):
+                _emit(job, "caption_detect", "skipped",
+                      "Reaction captions dilewati (mode translation_only tidak punya video)")
             stage = "load_transcript"
             utterances = _stage_load_for_translation(job)
             _check_cancelled(job)
@@ -181,6 +185,19 @@ def run_job(job_id: str) -> None:
                 job, cfg, tracker, utterances, active_key_label=active_key_label
             )
             _check_cancelled(job)
+            if job.params.get("captions"):
+                stage = "caption_detect"
+                caption_segments = _stage_caption_detect(job, cfg, source)
+                _check_cancelled(job)
+                stage = "caption_ocr"
+                caption_segments = _stage_caption_ocr(job, cfg, caption_segments)
+                _check_cancelled(job)
+                stage = "caption_translate"
+                caption_segments = _stage_caption_translate(
+                    job, cfg, tracker, caption_segments, rows,
+                    active_key_label=active_key_label,
+                )
+                _check_cancelled(job)
             stage = "timing"
             rows = _stage_timing(
                 job, cfg, tracker, rows, chunks=chunks, audio_path=audio_path,
@@ -194,7 +211,7 @@ def run_job(job_id: str) -> None:
             )
             _check_cancelled(job)
             stage = "format"
-            files = _stage_format(job, cfg, rows)
+            files = _stage_format(job, cfg, rows, captions=caption_segments)
 
         job.status = "done"
         _emit(job, "done", "done",
@@ -505,7 +522,8 @@ def _stage_download(job: Job, cfg) -> Path:
     _emit(job, "download", "start", "mengunduh dari YouTube...")
     path = audio.download_youtube(
         job.params["url"], job.dir,
-        save_mp4=bool(job.params.get("save_mp4", False)),
+        save_mp4=bool(job.params.get("save_mp4", False))
+        or bool(job.params.get("captions", False)),
         cookies_file=cfg.ytdlp_cookies_file)
     _emit(job, "download", "done", path.name)
     return path
@@ -770,6 +788,155 @@ def _stage_translate(job: Job, cfg, tracker,
                         encoding="utf-8")
     _emit(job, "translate", "done", f"{len(rows)} baris")
     return rows
+
+
+def _stage_caption_detect(job: Job, cfg, source: Path | None) -> list[dict]:
+    out_path = job.dir / "captions_detected.json"
+    if out_path.exists():
+        segments = _load_json_safe(out_path, [], list)
+        _emit(job, "caption_detect", "done", f"{len(segments)} segmen (checkpoint)")
+        return segments
+    preset = job.params.get("context_preset") or ""
+    entry = captions.load_caption_map().get(preset)
+    if entry is None:
+        _emit(job, "caption_detect", "done",
+              f"dilewati (preset '{preset}' belum punya class caption)")
+        out_path.write_text("[]", encoding="utf-8")
+        return []
+    if source is None or source.suffix.lower() in captions.AUDIO_ONLY_EXTENSIONS:
+        raise PipelineError(
+            "Reaction captions membutuhkan video sumber: upload video atau "
+            "gunakan URL (video otomatis disimpan saat captions aktif).")
+    if not captions.captions_available(cfg.caption_model_path):
+        raise PipelineError(
+            "Dukungan captions belum siap: pasang requirements-captions.txt "
+            "dan isi CAPTION_MODEL_PATH di .env.")
+    template = (CONTEXT_DIR / "template.ass").read_text(encoding="utf-8")
+    palette = captions.parse_caption_styles(template)
+    device = captions.resolve_device(cfg.caption_device)
+    if device != cfg.caption_device:
+        _emit(job, "caption_detect", "progress",
+              f"CAPTION_DEVICE={cfg.caption_device} tidak tersedia di build torch ini, "
+              "fallback ke cpu")
+    model = captions.load_yolo_model(cfg.caption_model_path, device)
+    _emit(job, "caption_detect", "start",
+          f"YOLO detect {cfg.caption_fps} fps "
+          f"(model {Path(cfg.caption_model_path).name if cfg.caption_model_path else 'YOLO'}, "
+          f"{device})")
+
+    def on_progress(t: float) -> None:
+        _emit(job, "caption_detect", "progress", f"detect {int(t)}s...")
+
+    detections, cross_hits = captions.detect_captions(
+        source, model=model, conf=cfg.caption_conf, fps_target=cfg.caption_fps,
+        device=device, crop_dir=job.dir / "caption_crops",
+        expected_class=entry["class"], palette=palette,
+        family=entry["style_family"], color_max_dist=cfg.caption_color_max_dist,
+        progress_cb=on_progress)
+    segments = captions.merge_segments(
+        detections, gap=cfg.caption_gap, min_duration=cfg.caption_min_dur,
+        sample_interval=1.0 / max(cfg.caption_fps, 0.1),
+        family=entry["style_family"], palette=palette)
+    out_path.write_text(json.dumps(segments, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+    warn = f", {cross_hits} deteksi class lain diabaikan" if cross_hits else ""
+    _emit(job, "caption_detect", "done", f"{len(segments)} segmen caption{warn}")
+    return segments
+
+
+def _stage_caption_ocr(job: Job, cfg, segments: list[dict]) -> list[dict]:
+    out_path = job.dir / "captions_ocr.json"
+    if out_path.exists():
+        segments = _load_json_safe(out_path, [], list)
+        report = job.dir / "captions_report.md"
+        if not report.exists():
+            captions.write_report(segments, report,
+                                  job.params.get("context_preset") or "")
+        _emit(job, "caption_ocr", "done", f"{len(segments)} caption (checkpoint)")
+        return segments
+    if not segments:
+        _emit(job, "caption_ocr", "done", "dilewati (tidak ada caption)")
+        out_path.write_text("[]", encoding="utf-8")
+        return []
+    ocr_device = captions.resolve_device(cfg.caption_device)
+    if ocr_device != cfg.caption_device:
+        _emit(job, "caption_ocr", "progress",
+              f"CAPTION_DEVICE={cfg.caption_device} tidak tersedia di build torch ini, "
+              "fallback ke cpu")
+    ocr = captions.load_ocr(ocr_device)
+    _emit(job, "caption_ocr", "start",
+          f"OCR {len(segments)} caption (MangaOCR, {ocr_device})")
+    for i, seg in enumerate(segments, start=1):
+        crop = job.dir / "caption_crops" / seg["best"]["crop"]
+        seg["jp_text"] = captions.run_ocr(crop, ocr) if crop.exists() else ""
+        if i % 20 == 0 or i == len(segments):
+            _emit(job, "caption_ocr", "progress", f"OCR {i}/{len(segments)}")
+    out_path.write_text(json.dumps(segments, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+    captions.write_report(segments, job.dir / "captions_report.md",
+                          job.params.get("context_preset") or "")
+    non_empty = sum(1 for s in segments if s.get("jp_text"))
+    _emit(job, "caption_ocr", "done", f"{non_empty}/{len(segments)} caption terbaca")
+    return segments
+
+
+def _stage_caption_translate(job: Job, cfg, tracker, segments: list[dict],
+                             dialogue_rows: list[dict],
+                             *, active_key_label: str | None = None) -> list[dict]:
+    out_path = job.dir / "captions_final.json"
+    if out_path.exists():
+        result = _load_json_safe(out_path, [], list)
+        _emit(job, "caption_translate", "done", f"{len(result)} caption (checkpoint)")
+        return result
+    translatable = [s for s in segments if (s.get("jp_text") or "").strip()]
+    if not translatable:
+        _emit(job, "caption_translate", "done", "dilewati (tidak ada teks caption)")
+        out_path.write_text(json.dumps(segments, ensure_ascii=False, indent=2),
+                            encoding="utf-8")
+        return segments
+    context_md, members_md = _read_context(
+        job.params.get("group"), job.params.get("context_preset")
+    )
+    if job.params.get("context_override"):
+        context_md = job.params["context_override"]
+    additional_context = job.params.get("additional_context") or None
+    system = captions.build_caption_system(context_md, members_md,
+                                           additional_context=additional_context)
+    translator = job.params.get("translator") or "gemini"
+    client = providers.make_text_client(
+        cfg, translator,
+        model=job.params.get("translate_model") or None,
+    )
+    text_runner = _make_text_runner(
+        job, cfg, "caption_translate", primary_client=client,
+        active_key_label=active_key_label,
+    )
+    _emit(job, "caption_translate", "start",
+          f"terjemahkan {len(translatable)} caption via {translator}")
+
+    def load_ckpt(batch_index: int):
+        return _load_json_safe(
+            job.dir / "chunks" / f"captions_translated_{batch_index:03d}.json", None)
+
+    def save_ckpt(batch_index: int, payload) -> None:
+        p = job.dir / "chunks" / f"captions_translated_{batch_index:03d}.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                     encoding="utf-8")
+
+    def on_batch(done: int, total: int) -> None:
+        _emit(job, "caption_translate", "progress", f"batch {done}/{total}")
+
+    mapping = captions.translate_all_captions(
+        client, segments, system, tracker, dialogue_rows=dialogue_rows,
+        batch_size=cfg.caption_batch_size, text_runner=text_runner,
+        on_batch=on_batch, load_checkpoint=load_ckpt, save_checkpoint=save_ckpt)
+    for seg in segments:
+        seg["id_text"] = mapping.get(seg["id"], "")
+    out_path.write_text(json.dumps(segments, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+    _emit(job, "caption_translate", "done", f"{len(translatable)} caption diterjemahkan")
+    return segments
 
 
 def _stage_timing(job: Job, cfg, tracker, rows: list[dict],
@@ -1054,7 +1221,8 @@ def _stage_qc(job: Job, cfg, tracker, rows: list[dict],
     return fixed_rows
 
 
-def _stage_format(job: Job, cfg, rows: list[dict]) -> list[str]:
+def _stage_format(job: Job, cfg, rows: list[dict],
+                  captions: list[dict] | None = None) -> list[str]:
     fmt = job.params.get("output_format", "both")
     _emit(job, "format", "start", f"post-processing & render ({fmt})")
     events = [SubEvent(start=float(r["start"]), end=float(r["end"]),
@@ -1064,13 +1232,21 @@ def _stage_format(job: Job, cfg, rows: list[dict]) -> list[str]:
         events, min_duration=cfg.sub_min_duration,
         max_duration=cfg.sub_max_duration, merge_gap=cfg.sub_merge_gap,
         cps_threshold=cfg.sub_cps_flag)
+    caption_events = [
+        SubEvent(start=float(s["start"]), end=float(s["end"]),
+                 text=(s.get("id_text") or "").strip(),
+                 type="caption", style=s.get("style"))
+        for s in (captions or []) if (s.get("id_text") or "").strip()
+    ]
+    all_events = sorted(processed + caption_events,
+                        key=lambda e: (e.start, e.end))
     (job.dir / "flags.json").write_text(
         json.dumps(flags, ensure_ascii=False, indent=2), encoding="utf-8")
     files = ["transcript_jp.json", "flags.json"]
     if fmt in ("ass", "both"):
         template = (CONTEXT_DIR / "template.ass").read_text(encoding="utf-8")
         (job.dir / "result.ass").write_text(
-            subtitle.render_ass(processed, template), encoding="utf-8")
+            subtitle.render_ass(all_events, template), encoding="utf-8")
         files.append("result.ass")
     if fmt in ("srt", "both"):
         (job.dir / "result.srt").write_text(

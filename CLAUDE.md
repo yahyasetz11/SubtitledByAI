@@ -8,10 +8,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Install dependencies
 pip install -r requirements.txt
 
+# Optional: Reaction Captions support (YOLO + MangaOCR, ~1.5GB extra)
+pip install -r requirements-captions.txt
+
 # Run the server (requires ffmpeg in PATH and GEMINI_API_KEY in .env)
 uvicorn app.main:app --reload
 
-# Run full test suite (88 tests, ~1s)
+# Run full test suite (~454 tests, ~5s)
 pytest
 
 # Run a single test file
@@ -30,9 +33,11 @@ pytest -v
 
 ### Pipeline stages (sequential, each checkpointed)
 
-`download → normalize → chunk → transcribe → translate → timing → qc → format`
+`download → normalize → chunk → transcribe → translate → [caption_detect → caption_ocr → caption_translate] → timing → qc → format`
 
-Each stage checks for its output artifact before running. If found, it emits `"done (checkpoint)"` and skips. This makes retry free — only the failed stage re-runs. Transcription checkpoints per-chunk (`chunks/transcript_NNN.json`); translation checkpoints per-batch (`chunks/translated_NNN.json`).
+Each stage checks for its output artifact before running. If found, it emits `"done (checkpoint)"` and skips. This makes retry free — only the failed stage re-runs. Transcription checkpoints per-chunk (`chunks/transcript_NNN.json`); translation checkpoints per-batch (`chunks/translated_NNN.json`); caption translation per-batch (`chunks/captions_translated_NNN.json`).
+
+The three `caption_*` stages run only when the job has `captions=true`. They detect on-screen Reaction Captions with a local YOLO model (`CAPTION_MODEL_PATH`), OCR crops with MangaOCR (CPU), and translate with the job's translation model. Captions render into `result.ass` as layer-1 Dialogue events with `Caption-*` styles (family from `config/caption_map.json`, color pixel-sampled from the detection); `.srt` output stays dialogue-only. When captions are enabled, URL downloads force `save_mp4` because detection needs the video stream.
 
 ### Module responsibilities
 
@@ -46,7 +51,8 @@ Each stage checks for its output artifact before running. If found, it emits `"d
 | `app/translate.py` | 3-tier retry (batch → retry with error_feedback → per-line fallback), `BATCH_SIZE=100` |
 | `app/timing.py` | Per-chunk silence detection re-anchoring; falls back to original timestamps on count mismatch |
 | `app/qc.py` | Sliding-window Gemini QC: slices audio per batch, checks timing + translation, auto-fixes |
-| `app/subtitle.py` | 5-step postprocess: merge_short → extend_short → split_long → fix_overlaps → cps_flags; ASS/SRT render |
+| `app/subtitle.py` | 5-step postprocess: merge_short → extend_short → split_long → fix_overlaps → cps_flags; ASS/SRT render; caption events (style + layer 1) |
+| `app/captions.py` | Optional Reaction Captions: YOLO detect → segment merge → MangaOCR → translate; show→class map in `config/caption_map.json` |
 
 ### Key design patterns
 
@@ -60,7 +66,7 @@ Each stage checks for its output artifact before running. If found, it emits `"d
 
 ### Configuration (`.env`)
 
-`GEMINI_API_KEY` is the only required var. Providers without API keys are hidden from the UI dropdown. `YTDLP_COOKIES_FILE` must be a bare path with no inline comment (see `_clean_cookies_value()` in `providers.py`).
+`GEMINI_API_KEY` is the only required var. Providers without API keys are hidden from the UI dropdown. `YTDLP_COOKIES_FILE` must be a bare path with no inline comment (see `_clean_cookies_value()` in `providers.py`). Reaction Captions additionally read `CAPTION_MODEL_PATH` (required to enable), `CAPTION_FPS`, `CAPTION_CONF`, `CAPTION_GAP`, `CAPTION_MIN_DUR`, `CAPTION_DEVICE`, `CAPTION_BATCH_SIZE` — all optional with sane defaults; the UI toggle stays hidden until `requirements-captions.txt` is installed and `CAPTION_MODEL_PATH` is set.
 
 ### Test setup
 
